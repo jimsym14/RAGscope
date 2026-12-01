@@ -2,7 +2,7 @@
 
 The app behind my B.Sc. thesis at the University of Piraeus. The question: how well do small language models that run on a laptop answer questions about real financial documents, and which retrieval setup helps them most?
 
-![Evaluation dashboard](docs/images/dashboard.png)
+![RAGscope chat answering a question about Apple's 10-K filings, with sources](docs/images/chat.png)
 
 ## What I tested
 
@@ -10,6 +10,14 @@ The app behind my B.Sc. thesis at the University of Piraeus. The question: how w
 - **4 RAG setups:** plain dense search, hybrid search with BM25, a cross-encoder reranker, and HyDE.
 - **Data:** 103 questions on Apple's 10-K filings from 2016 to 2025, plus 20 adversarial questions that the model should refuse.
 - **Scoring:** Ragas metrics (faithfulness, relevancy, context precision and recall) and two LLM judges (GPT-5 Mini and DeepSeek).
+
+## Results
+
+Gemma 4 with the reranker setup (CFG-3) got the best overall score, 0.715. The two judges agreed closely (r = 0.855). The charts come from the thesis, so their labels are in Greek.
+
+![Overall score of each run, per judge](docs/images/overall-scores.png)
+
+![Speed vs. quality: the Pareto front](docs/images/pareto.png)
 
 ## What's in the app
 
