@@ -1,7 +1,45 @@
-# Evaluation dashboard only
+# Core framework
 streamlit==1.60.0
 python-dotenv==1.2.2
+
+# LLM serving & RAG
+llama-index==0.14.23
+llama-index-core==0.14.23
+llama-index-llms-ollama==0.10.1
+llama-index-embeddings-huggingface==0.7.0
+llama-index-vector-stores-chroma==0.5.5
+llama-index-retrievers-bm25==0.7.1
+chromadb==1.5.9
+
+# PDF processing
+pypdf==6.14.2
+
+# Office document extraction for permanent and request-only uploads
+python-docx>=1.1,<2
+openpyxl>=3.1,<4
+python-pptx>=1.0,<2
+
+# Evaluation framework (Ragas + LLM-as-a-Judge)
+ragas==0.4.4
+datasets==5.0.1
+langchain==1.3.14
+langchain-openai==1.4.2
+langchain-huggingface==1.2.2
+langchain-community==0.4.2
+langchain-core==1.5.3
+langchain-text-splitters==1.1.2
+
+# ML / embeddings / reranking
+sentence-transformers==5.6.1
+transformers==5.14.1
+torch==2.13.0
+
+# Data processing & visualization
 pandas==2.3.3
 numpy==2.5.1
 plotly==6.9.0
 scipy==1.18.0
+scikit-learn==1.9.0
+
+# Token counting (used in reasoning analysis tab)
+tiktoken==0.13.0

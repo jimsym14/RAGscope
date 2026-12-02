@@ -135,7 +135,7 @@ def render_tab_adversarial() -> None:
 </div>"""
         st.markdown(adv_kpis_html, unsafe_allow_html=True)
     else:
-        st.info("Δεν υπάρχουν ακόμη καταγεγραμμένες δοκιμές ανθεκτικότητας. Μπορείτε να εκτελέσετε νέα Adversarial Tests από το research setup guide.", icon=":material/info:")
+        st.info("Δεν υπάρχουν ακόμη καταγεγραμμένες δοκιμές ανθεκτικότητας. Μπορείτε να εκτελέσετε νέα Adversarial Tests από την καρτέλα 'Operations'.", icon=":material/info:")
 
     if not df_adv_summary.empty:
         render_card_header(

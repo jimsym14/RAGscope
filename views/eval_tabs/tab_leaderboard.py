@@ -5,6 +5,7 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
+import evaluation_engine as ee
 from db import delete_experiment_from_db
 from views.eval_tabs.common import (
     EXP_DB_PATH,
@@ -35,13 +36,8 @@ def _fmt_cfg(cid: str) -> str:
     }
     if c in mapping:
         return mapping[c]
-    raw = {
-        "CFG-1": "CFG-1 - Naive / Dense RAG",
-        "CFG-2": "CFG-2 - Hybrid RAG (Ablation)",
-        "CFG-3": "CFG-3 - Advanced RAG / Reranking (Core)",
-        "CFG-4": "CFG-4 - Advanced RAG + HyDE (Ablation)",
-    }.get(c, c)
-    raw = raw.split(" - ", 1)[-1].strip() if " - " in raw else raw
+    raw = ee.CONFIG_PRESETS.get(c, {}).get("short_name", c)
+    raw = raw.replace(f"({c}", "").replace("))", ")").strip()
     return f"{c} ({raw})" if c not in raw else raw
 
 
@@ -57,7 +53,7 @@ def render_tab_leaderboard(active_judge: str, active_provider: Any) -> None:
 
     exp_df = load_cached_experiments(EXP_DB_PATH, active_judge)
     if exp_df.empty:
-        st.info("Δεν βρέθηκαν πειράματα στη βάση δεδομένων. Ακολουθήστε το research setup guide για να εκτελέσετε νέα πειράματα.", icon=":material/info:")
+        st.info("Δεν βρέθηκαν πειράματα στη βάση δεδομένων. Δείτε το CLI Reference στην καρτέλα 'Operations' για οδηγίες εκτέλεσης.", icon=":material/info:")
         return
 
     scored_df = pd.DataFrame(exp_df[exp_df["avg_faithfulness"].notna() & (exp_df["judge_status"].isin(["completed", "partial"]))].copy())
@@ -490,8 +486,8 @@ def render_tab_leaderboard(active_judge: str, active_provider: Any) -> None:
                     pure_ret = raw_ret
                     hyde_s = max(total_dur - (pure_ret + raw_rerank + raw_gen), 0.0) if total_dur > 0 else 0.0
                 elif "CFG-4" in cfg or "CFG4" in str(r.get("experiment_name", "")):
-                    # In monolithic CFG-4, HyDE 8B ran inside the retrieval timer hook.
-                    # Derive pure vector retrieval dynamically from the model's CFG-1 baseline.
+
+
                     m_base = exp_df[(exp_df["model_name"] == r.get("model_name")) & (exp_df["config_id"].str.upper() == "CFG-1")]["avg_retrieval_duration_sec"]
                     pure_ret = float(m_base.iloc[0]) if not m_base.empty and pd.notna(m_base.iloc[0]) else 0.287
                     pure_ret = min(pure_ret, raw_ret)

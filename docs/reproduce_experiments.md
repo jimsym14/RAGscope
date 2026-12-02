@@ -7,7 +7,7 @@ This guide distinguishes reading the saved results from running work that create
 Use the full requirements and install Ollama separately:
 
 ```bash
-python -m pip install -r requirements-research.txt
+python -m pip install -r requirements.txt
 ollama serve
 ollama pull llama3.1:8b
 ```

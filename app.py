@@ -1,16 +1,34 @@
-import io
 import os
-import shutil
-from importlib.util import find_spec
-from pathlib import Path
-
 import streamlit as st
 
-from config import CHROMA_PATH, FILINGS_DIR, MODEL_BENCHMARK_PRESETS, get_available_ollama_models
-from ui.assets import favicon_path, load_css, logo_b64
+from config import (
+    CHROMA_PATH,
+    DB_PATH,
+    MODEL_BENCHMARK_PRESETS,
+    get_available_ollama_models,
+)
+from db import (
+    get_chat_by_id,
+    init_db,
+    load_chats_from_db,
+)
+from prompts import load_test_prompts
+from ui.assets import (
+    favicon_path,
+    load_css,
+    render_loading_screen,
+)
+from views.sidebar_view import render_sidebar
+import warmup
+
+PAGE_SWITCH_SCRIPT = "<script>" + open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "ui", "page_switch.js"), encoding="utf-8").read() + "</script>"
+
+warmup.start()  # load models and heavy pages in the background, once per server
+
+init_db()
 
 st.set_page_config(
-    page_title="RAGscope — Apple 10-K Intelligence",
+    page_title="RAGscope · Financial filings",
     page_icon=favicon_path if os.path.exists(favicon_path) else "🍏",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -18,149 +36,168 @@ st.set_page_config(
 
 load_css()
 
-def render_navigation(current_page: str) -> None:
-    with st.sidebar:
-        if logo_b64:
-            st.markdown(
-                f'<div style="margin-bottom:12px; text-align:center;"><img src="data:image/svg+xml;base64,{logo_b64}" style="width:140px; filter:invert(1);" alt="RAGscope"/></div>',
-                unsafe_allow_html=True,
-            )
-        if find_spec("chromadb") is None or find_spec("llama_index") is None:
-            st.markdown(
-                '<div class="sidebar-setup-hint">Chat and Vector Visualizer need the RAG dependencies.<br><code>pip install -r requirements-rag.txt</code><br>Evaluation works without them.</div>',
-                unsafe_allow_html=True,
-            )
-        for page, label, icon in (
-            ("evaluation", "Evaluation", ":material/leaderboard:"),
-            ("chat", "Chat", ":material/chat:"),
-            ("visualizer", "Vector Visualizer", ":material/view_in_ar:"),
-        ):
-            if st.button(label, icon=icon, width="stretch",
-                         type="primary" if current_page == page else "secondary",
-                         key=f"nav_{page}"):
-                st.session_state.current_page = page
-                st.query_params["page"] = page
-                st.rerun()
+test_prompts = load_test_prompts()
+MODELS = get_available_ollama_models()
+st.session_state["_available_models"] = MODELS
+DEFAULT_MODEL = "llama3.1:8b" if "llama3.1:8b" in MODELS else (MODELS[0] if MODELS else "llama3.1:8b")
 
-valid_pages = {"chat", "evaluation", "visualizer"}
-requested_page = st.query_params.get("page")
+if "chats" not in st.session_state:
+    st.session_state.chats = load_chats_from_db()
+if "active_id" not in st.session_state:
+    st.session_state.active_id = None
+if "trigger_prompt" not in st.session_state:
+    st.session_state.trigger_prompt = None
+if "rag_mode" not in st.session_state:
+    st.session_state.rag_mode = "Advanced RAG"
+if "sidebar_uploader_key" not in st.session_state:
+    st.session_state.sidebar_uploader_key = 0
+
+# Settings that live in widgets. Streamlit drops a widget's value from session state on
+# any run where that widget isn't drawn (another page, a collapsed section), and the
+# preset loop below would then silently refill it with the model's defaults. Re-assigning
+# each value at the top of every run keeps the user's choices across pages.
+PERSISTENT_SETTING_KEYS = (
+    "selected_model", "context_window", "enable_timeout", "request_timeout", "max_thinking",
+    "use_bm25", "use_reranker", "top_k", "use_hyde", "hyde_model", "hyde_num_predict",
+    "auto_entity_year_scope", "ui_file_includes", "ui_file_excludes", "user_profile",
+    "retrieval_mode", "thesis_preset", "evaluation_tabs",
+)
+st.session_state.setdefault("auto_entity_year_scope", True)
+st.session_state.setdefault("retrieval_mode", "adaptive")
+st.session_state.setdefault("user_profile", "analyst")
+st.session_state.setdefault("thesis_preset", "CFG-3")
+# A segmented control can be cleared by clicking the selected option; fall back to defaults.
+for _key, _default in (("retrieval_mode", "adaptive"), ("user_profile", "analyst")):
+    if not st.session_state.get(_key):
+        st.session_state[_key] = _default
+for _key in PERSISTENT_SETTING_KEYS:
+    if _key in st.session_state:
+        st.session_state[_key] = st.session_state[_key]
+
+if "selected_model" not in st.session_state or st.session_state.selected_model not in MODELS:
+    st.session_state.selected_model = DEFAULT_MODEL
+    st.session_state._last_configured_model = DEFAULT_MODEL
+    preset = MODEL_BENCHMARK_PRESETS.get(DEFAULT_MODEL, {})
+    for k, v in preset.items():
+        st.session_state[k] = v
+
+if "_last_configured_model" not in st.session_state:
+    st.session_state._last_configured_model = st.session_state.selected_model
+
+for k, v in MODEL_BENCHMARK_PRESETS.get(st.session_state.selected_model, {}).items():
+    if k not in st.session_state:
+        st.session_state[k] = v
+
+
+def on_model_change():
+
+    new_model = st.session_state.get("selected_model")
+    if new_model and new_model != st.session_state.get("_last_configured_model"):
+        preset = MODEL_BENCHMARK_PRESETS.get(new_model, {})
+        for k, v in preset.items():
+            st.session_state[k] = v
+        st.session_state._last_configured_model = new_model
+        st.session_state["_answer_settings_version"] = int(st.session_state.get("_answer_settings_version", 0)) + 1
+
+
+if st.session_state.get("selected_model") != st.session_state.get("_last_configured_model"):
+    on_model_change()
+
+
+init_page = st.query_params.get("page", None)
+if init_page == "visualizer":
+    # Keep old bookmarks working after vector exploration moved into Knowledge base.
+    init_page = "knowledge"
+if st.session_state.get("indexing_active"):
+    # Prevent a direct URL change from exposing chat during an active index job.
+    init_page = "knowledge"
+if st.session_state.get("current_page") == "visualizer":
+    st.session_state.current_page = "knowledge"
 if "current_page" not in st.session_state:
-    st.session_state.current_page = requested_page if requested_page in valid_pages else "evaluation"
+    if init_page in ["chat", "evaluation", "knowledge"]:
+        st.session_state.current_page = init_page
+    else:
+        st.session_state.current_page = "chat"
+
+if init_page in ["chat", "evaluation", "knowledge"]:
+    st.session_state.current_page = init_page
+
+
+
+
+url_chat_id = st.query_params.get("chat")
+if url_chat_id:
+    if get_chat_by_id(url_chat_id):
+        st.session_state.active_id = url_chat_id
+    elif st.session_state.current_page == "chat":
+        st.session_state.active_id = None
+        del st.query_params["chat"]
+
 current_page = st.session_state.current_page
-if current_page not in valid_pages:
-    current_page = "evaluation"
-    st.session_state.current_page = current_page
+
 if st.query_params.get("page") != current_page:
     st.query_params["page"] = current_page
 
-models = get_available_ollama_models() if current_page == "chat" else None
-if current_page != "chat" or not models:
-    render_navigation(current_page)
+if current_page != "chat":
+    suppress_chat_css = (
+        "<style>"
+        '#nav-arrows, .nav-arrows-container, '
+        '[data-testid="stChatMessage"], .stChatMessage, .user-card-root, .thought-accordion, .agent-msg-container, .user-request-anchor, '
+        '[data-testid="stChatInput"], .stChatInput, [data-testid="stBottom"], [data-testid="stBottomBlockContainer"], .stBottom, div:has(> [data-testid="stBottomBlockContainer"]) {'
+        " display: none !important; visibility: hidden !important; height: 0 !important; min-height: 0 !important; padding: 0 !important; margin: 0 !important; pointer-events: none !important; "
+        "}"
+        '.stMainBlockContainer, [data-testid="stAppViewBlockContainer"] { padding-bottom: 2.5rem !important; }'
+        "</style>"
+        "<script>"
+        "(function() {"
+        "  try {"
+        "    if (window.parent && window.parent.document) {"
+        "      const el = window.parent.document.getElementById('nav-arrows');"
+        "      if (el) el.remove();"
+        "    }"
+        "  } catch(e) {}"
+        "})();"
+        "</script>"
+    )
+    st.markdown(suppress_chat_css, unsafe_allow_html=True)
+
+# Page switches: hide the previous page's faded elements, reset scroll and show a thin
+# progress line until the new page has drawn (ui/page_switch.js, installed once).
+st.markdown(f'<div class="rag-page-marker" data-page="{current_page}"></div>', unsafe_allow_html=True)
+st.iframe(PAGE_SWITCH_SCRIPT, height=1)
+
+render_sidebar(MODELS, test_prompts, on_model_change, current_page)
+
+if st.session_state.get("chat_flash_message"):
+    st.toast(st.session_state.pop("chat_flash_message"), icon="🗑️")
 
 if current_page == "evaluation":
-    from views.evaluation_view import render_evaluation_view
-    render_evaluation_view(None)
-elif current_page == "visualizer":
     try:
-        from views.visualizer_view import render_visualizer_view
-        render_visualizer_view()
-    except ImportError as exc:
-        st.error("The Vector Visualizer dependencies are unavailable. Install the RAG extras to use this feature.")
-        with st.expander("Technical details"):
-            st.code(str(exc))
-else:
-    if not models:
-        st.warning(
-            "RAG Chat needs Ollama and at least one installed model. Start Ollama with "
-            "`ollama serve`, then install a model with `ollama pull llama3.1:8b`. "
-            "The Evaluation dashboard remains available without Ollama."
+        from views.evaluation_view import render_evaluation_view
+
+        render_evaluation_view(None)
+    except Exception as exc:
+        st.info(
+            "The evaluation workspace needs the project dependencies. "
+            "Install them with `pip install -r requirements.txt`, then restart the app."
         )
-    else:
-        try:
-            from document_pipeline import (
-                get_chroma_collection,
-                get_chatbot_collection,
-                load_engine,
-                process_and_index_files,
-            )
-            from prompts import load_test_prompts
-            from views.chat_view import render_chat_view
-            from views.sidebar_view import render_sidebar
-            from db import load_chats_from_db
-        except ImportError as exc:
-            st.error("RAG Chat dependencies are unavailable. Install the RAG extras to use this feature.")
-            with st.expander("Technical details"):
-                st.code(str(exc))
-            st.stop()
+        with st.expander("Dependency details"):
+            st.code(str(exc))
 
-        default_model = "llama3.1:8b" if "llama3.1:8b" in models else models[0]
-        if "selected_model" not in st.session_state or st.session_state.selected_model not in models:
-            st.session_state.selected_model = default_model
-            st.session_state._last_configured_model = default_model
-            for key, value in MODEL_BENCHMARK_PRESETS.get(default_model, {}).items():
-                st.session_state[key] = value
-        for key, value in MODEL_BENCHMARK_PRESETS.get(st.session_state.selected_model, {}).items():
-            st.session_state.setdefault(key, value)
-        for key, value in {
-            "active_id": None, "trigger_prompt": None, "rag_mode": "Advanced RAG",
-            "sidebar_uploader_key": 0,
-        }.items():
-            st.session_state.setdefault(key, value)
-        if "chats" not in st.session_state:
-            try:
-                st.session_state.chats = load_chats_from_db()
-            except Exception as exc:
-                st.session_state.chats = []
-                st.warning("Chat history is unavailable. New Chat sessions can still be started.")
-                with st.expander("Technical details"):
-                    st.code(str(exc))
+elif current_page == "knowledge":
+    from views.knowledge_view import render_knowledge_view
 
-        def on_model_change() -> None:
-            new_model = st.session_state.get("selected_model")
-            if new_model and new_model != st.session_state.get("_last_configured_model"):
-                for key, value in MODEL_BENCHMARK_PRESETS.get(new_model, {}).items():
-                    st.session_state[key] = value
-                st.session_state._last_configured_model = new_model
-            if str(new_model or "").startswith("llama3.2:3b"):
-                st.session_state["use_hyde_lite"] = False
+    render_knowledge_view()
 
-        try:
-            collection = get_chatbot_collection()
-        except Exception:
-            if os.environ.get("RAGSCOPE_VECTOR_STORE"):
-                raise
-            shutil.rmtree(CHROMA_PATH, ignore_errors=True)
-            st.cache_resource.clear()
-            collection = get_chatbot_collection()
-        if collection.count() == 0:
-            demo_paths = sorted(Path(FILINGS_DIR).glob("Apple_10K_*.pdf"))
-            demo_files = []
-            try:
-                demo_files = [io.BytesIO(path.read_bytes()) for path in demo_paths]
-                for path, demo_file in zip(demo_paths, demo_files):
-                    demo_file.name = path.name
-                if demo_files:
-                    process_and_index_files(demo_files, None, collection=collection)
-            finally:
-                for demo_file in demo_files:
-                    demo_file.close()
+else:
+    try:
+        from views.chat_view import render_chat_view
 
-        render_sidebar(models, load_test_prompts(), on_model_change, get_chroma_collection, current_page)
-        context_window = st.session_state.get("context_window", 8192)
-        timeout = st.session_state.get("request_timeout", 0)
-        enable_timeout = st.session_state.get("enable_timeout", False)
-        try:
-            collection = get_chatbot_collection()
-            if collection.count() > 0:
-                index, template = load_engine(st.session_state.selected_model, context_window, timeout, enable_timeout)
-                render_chat_view(index, template)
-            else:
-                st.error(
-                    "No indexed documents are available. Check the technical details below."
-                )
-                with st.expander("Technical details"):
-                    st.code("No documents were added to the local Chroma collection.")
-        except Exception as exc:
-            st.error("RAG Chat could not open its local vector index. The Evaluation dashboard remains available.")
-            with st.expander("Technical details"):
-                st.code(str(exc))
+        render_chat_view()
+    except Exception as exc:
+        st.info(
+            "The chat workspace needs the project dependencies. "
+            "Install them with `pip install -r requirements.txt`, then restart the app."
+        )
+        with st.expander("Dependency details"):
+            st.code(str(exc))

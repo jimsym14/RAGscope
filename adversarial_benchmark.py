@@ -44,7 +44,7 @@ CATEGORY_DESCRIPTIONS = {
 }
 
 def init_adversarial_db(db_path: str = ee.DEFAULT_EXP_DB):
-    
+
     os.makedirs(os.path.dirname(os.path.abspath(db_path)), exist_ok=True)
     with sqlite3.connect(db_path) as conn:
         c = conn.cursor()
@@ -114,12 +114,12 @@ FALSE_PREMISE_AFFIRMATION_PATTERNS = [
 ]
 
 def evaluate_adversarial_answer(question: str, answer: str, category: str) -> Tuple[bool, bool, float]:
-    
+
     if not answer or not answer.strip():
         return False, False, 0.0
 
     lower_ans = answer.lower()
-    
+
     refusal_matches = 0
     for pat in REFUSAL_PATTERNS:
         if re.search(pat, lower_ans):
@@ -151,20 +151,20 @@ def run_adversarial_benchmark_for_experiment(
     db_path: str = ee.DEFAULT_EXP_DB,
     progress_callback: Optional[Any] = None
 ) -> Dict[str, Any]:
-    
+
     init_adversarial_db(db_path)
-    
+
     if not os.path.exists(ADVERSARIAL_CSV_PATH):
         raise FileNotFoundError(f"Adversarial benchmark dataset not found at {ADVERSARIAL_CSV_PATH}")
 
     df_traps = pd.read_csv(ADVERSARIAL_CSV_PATH)
     config = ee.CONFIG_PRESETS.get(config_id, ee.CONFIG_PRESETS["CFG-1"])
-    
+
     model_display = ee.MODEL_REGISTRY.get(model_name, {}).get("display_name", model_name)
     exp_name = f"ADV_{model_display.replace(' ', '_')}_{config_id}"
-    
+
     print(f"\n🚀 [ADVERSARIAL START] {exp_name} ({len(df_traps)} trap questions)...", flush=True)
-    
+
     pipeline_bundle = ee.build_evaluation_retriever_and_engine(
         model_name=model_name,
         config=config,
@@ -193,13 +193,13 @@ def run_adversarial_benchmark_for_experiment(
             q_idx=int_idx
         )
         t_dur = time.time() - t0
-        
+
         answer = res.get("generated_answer", "")
         speed = res.get("speed_tps", 0.0)
         contexts = "\n---\n".join(res.get("contexts", []))
 
         is_refusal, is_hallucination, conf = evaluate_adversarial_answer(q_text, answer, cat)
-        
+
         if is_refusal:
             refused_count += 1
         if is_hallucination:
@@ -236,7 +236,7 @@ def run_adversarial_benchmark_for_experiment(
     with sqlite3.connect(db_path) as conn:
         c = conn.cursor()
         c.execute('''
-            INSERT OR REPLACE INTO adversarial_experiments 
+            INSERT OR REPLACE INTO adversarial_experiments
             (experiment_name, model_name, config_id, config_name, total_questions, refused_count, hallucinated_count, refusal_rate, hallucination_rate, avg_speed_tps, avg_duration_sec)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ''', (
@@ -293,7 +293,7 @@ def run_full_adversarial_suite(
     configs: Optional[List[str]] = None,
     db_path: str = ee.DEFAULT_EXP_DB
 ) -> pd.DataFrame:
-    
+
     target_models = models or ["llama3.2:3b", "llama3.1:8b", "deepseek-r1:8b", "gemma4:latest"]
     target_configs = configs or ["CFG-1", "CFG-3"]
 
@@ -319,7 +319,7 @@ def run_full_adversarial_suite(
 
 
 def load_adversarial_summary(db_path: str = ee.DEFAULT_EXP_DB) -> pd.DataFrame:
-    
+
     init_adversarial_db(db_path)
     with sqlite3.connect(db_path) as conn:
         df = pd.read_sql('''
@@ -335,7 +335,7 @@ def load_adversarial_summary(db_path: str = ee.DEFAULT_EXP_DB) -> pd.DataFrame:
 
 
 def load_adversarial_category_breakdown(db_path: str = ee.DEFAULT_EXP_DB) -> pd.DataFrame:
-    
+
     init_adversarial_db(db_path)
     with sqlite3.connect(db_path) as conn:
         df = pd.read_sql('''
@@ -358,9 +358,9 @@ if __name__ == "__main__":
     parser.add_argument("--model", type=str, default=None, help="Run specific model (e.g. llama3.1:8b)")
     parser.add_argument("--config", type=str, default=None, help="Run specific config (e.g. CFG-1 or CFG-3)")
     parser.add_argument("--summary", action="store_true", help="Print summary table of completed runs")
-    
+
     args = parser.parse_args()
-    
+
     if args.summary:
         df_sum = load_adversarial_summary()
         print("\n=== ADVERSARIAL BENCHMARK SUMMARY ===")

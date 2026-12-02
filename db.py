@@ -1,21 +1,37 @@
+from __future__ import annotations
+
 import json
 import os
 import sqlite3
 import uuid
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
-import pandas as pd
+try:
+    import pandas as pd
+except ImportError:  # Evaluation views can explain missing optional packages at runtime.
+    pd = None
 import streamlit as st
 from config import DATA_DIR, DB_PATH, EXP_DB_PATH
 
 
 def init_experiments_db() -> None:
-    import evaluation_engine as ee
-    ee.init_experiments_db(EXP_DB_PATH)
+    try:
+        import evaluation_engine
+
+        evaluation_engine.init_experiments_db(EXP_DB_PATH)
+    except Exception as exc:
+        # Chat and the knowledge-base UI do not require the evaluation stack.
+        print(f"Evaluation database initialization skipped: {exc}")
 
 
-def init_db() -> None:
-    
+_DB_INITIALIZED = False
+
+
+def init_db(force: bool = False) -> None:
+    global _DB_INITIALIZED
+    if _DB_INITIALIZED and not force:
+        return
+    init_experiments_db()
     os.makedirs(DATA_DIR, exist_ok=True)
     with sqlite3.connect(DB_PATH) as conn:
         conn.execute('''
@@ -56,10 +72,11 @@ def init_db() -> None:
                 ragas_overall REAL
             )
         ''')
+    _DB_INITIALIZED = True
 
 
 def log_analytics_to_db(data: Dict[str, Any]) -> None:
-    
+
     try:
         with sqlite3.connect(DB_PATH) as conn:
             columns = ', '.join(data.keys())
@@ -70,23 +87,41 @@ def log_analytics_to_db(data: Dict[str, Any]) -> None:
         print(f"Error logging analytics: {e}")
 
 
+def _encode_chat_messages(chat: Dict[str, Any]) -> str:
+    return json.dumps({
+        "_ragscope_chat_v2": True,
+        "memory_enabled": bool(chat.get("memory_enabled", False)),
+        "messages": chat.get("messages") or [],
+    })
+
+
+def _decode_chat_messages(raw: Any) -> Tuple[List[Dict[str, Any]], bool]:
+    parsed = json.loads(raw) if isinstance(raw, str) else raw
+    if isinstance(parsed, list):
+        return parsed, True
+    if isinstance(parsed, dict):
+        messages = parsed.get("messages") if isinstance(parsed.get("messages"), list) else []
+        return messages, bool(parsed.get("memory_enabled", False))
+    return [], False
+
+
 def save_chat_to_db(chat: Dict[str, Any]) -> None:
-    
+
     with sqlite3.connect(DB_PATH) as conn:
         conn.execute(
             "INSERT OR REPLACE INTO chats (id, title, ts, messages) VALUES (?, ?, ?, ?)",
-            (chat["id"], chat["title"], str(chat["ts"]), json.dumps(chat["messages"]))
+            (chat["id"], chat["title"], str(chat["ts"]), _encode_chat_messages(chat))
         )
 
 
 def delete_chat_from_db(chat_id: str) -> None:
-    
+
     with sqlite3.connect(DB_PATH) as conn:
         conn.execute("DELETE FROM chats WHERE id = ?", (chat_id,))
 
 
 def load_chats_from_db() -> List[Dict[str, Any]]:
-    
+
     init_db()
     with sqlite3.connect(DB_PATH) as conn:
         c = conn.cursor()
@@ -100,30 +135,44 @@ def load_chats_from_db() -> List[Dict[str, Any]]:
                     ts = datetime.strptime(row[2], "%Y-%m-%d %H:%M:%S.%f")
                 except Exception:
                     ts = datetime.now()
+            messages, memory_enabled = _decode_chat_messages(row[3])
             chats.append({
                 "id": row[0],
                 "title": row[1],
                 "ts": ts,
-                "messages": json.loads(row[3])
+                "messages": messages,
+                "memory_enabled": memory_enabled,
             })
         return chats
 
 
-def get_active_chat() -> Optional[Dict[str, Any]]:
-    
+def get_chat_by_id(chat_id: Optional[str]) -> Optional[Dict[str, Any]]:
+    if not chat_id:
+        return None
     chats = getattr(st.session_state, "chats", [])
-    active_id = getattr(st.session_state, "active_id", None)
-    for c in chats:
-        if c["id"] == active_id:
-            return c
+    for chat in chats:
+        if chat["id"] == chat_id:
+            chat.setdefault("memory_enabled", False)
+            return chat
     return None
 
 
+def get_active_chat() -> Optional[Dict[str, Any]]:
+    active_id = getattr(st.session_state, "active_id", None)
+    return get_chat_by_id(active_id)
+
+
 def create_chat(first_msg: str) -> Dict[str, Any]:
-    
+
     cid = str(uuid.uuid4())[:8]
     title = first_msg
-    chat = {"id": cid, "title": title, "messages": [], "ts": datetime.now()}
+    chat = {
+        "id": cid,
+        "title": title,
+        "messages": [],
+        "ts": datetime.now(),
+        "memory_enabled": False,
+    }
     if "chats" not in st.session_state:
         st.session_state.chats = []
     st.session_state.chats.append(chat)
@@ -132,9 +181,28 @@ def create_chat(first_msg: str) -> Dict[str, Any]:
     return chat
 
 
+def insert_assistant_message(chat: Dict[str, Any], generation_id: str, message: Dict[str, Any]) -> None:
+    messages = chat.setdefault("messages", [])
+    existing = next((item for item in messages if item.get("generation_id") == generation_id and item.get("role") == "assistant"), None)
+    if existing is not None:
+        existing.update(message)
+        save_chat_to_db(chat)
+        return
+    insert_at = None
+    for index, item in enumerate(messages):
+        if item.get("role") == "user" and item.get("generation_id") == generation_id:
+            insert_at = index + 1
+            break
+    if insert_at is None:
+        messages.append(message)
+    else:
+        messages.insert(insert_at, message)
+    save_chat_to_db(chat)
+
+
 
 def delete_experiment_from_db(experiment_id: int, db_path: str = EXP_DB_PATH) -> bool:
-    
+
     if not os.path.exists(db_path):
         return False
     try:
@@ -151,7 +219,7 @@ def delete_experiment_from_db(experiment_id: int, db_path: str = EXP_DB_PATH) ->
 
 
 def get_reasoning_eval_data(judge_provider: str = "deepseek_v4", db_path: str = EXP_DB_PATH) -> pd.DataFrame:
-    
+
     if not os.path.exists(db_path):
         return pd.DataFrame()
     query = """
@@ -163,9 +231,9 @@ def get_reasoning_eval_data(judge_provider: str = "deepseek_v4", db_path: str = 
            e.model_name, e.experiment_name, e.config_id, e.config_name
     FROM detailed_results d
     JOIN experiments e ON d.experiment_id = e.id
-    LEFT JOIN judge_scores j 
-      ON d.experiment_id = j.experiment_id 
-     AND d.question_idx = j.question_idx 
+    LEFT JOIN judge_scores j
+      ON d.experiment_id = j.experiment_id
+     AND d.question_idx = j.question_idx
      AND j.judge_provider = ?
     WHERE e.model_name LIKE '%deepseek%' OR e.model_name LIKE '%r1%' OR d.has_thinking = 1 OR d.thinking_tokens > 0
     """
@@ -178,11 +246,11 @@ def get_reasoning_eval_data(judge_provider: str = "deepseek_v4", db_path: str = 
 
 
 def get_dual_judge_comparison_data(db_path: str = EXP_DB_PATH) -> pd.DataFrame:
-    
+
     if not os.path.exists(db_path):
         return pd.DataFrame()
     query = """
-    SELECT 
+    SELECT
         e.id as experiment_id,
         e.experiment_name,
         e.model_name,
@@ -201,8 +269,8 @@ def get_dual_judge_comparison_data(db_path: str = EXP_DB_PATH) -> pd.DataFrame:
         j2.context_recall as gpt_recall,
         j2.overall_score as gpt_overall
     FROM judge_scores j1
-    JOIN judge_scores j2 
-      ON j1.experiment_id = j2.experiment_id 
+    JOIN judge_scores j2
+      ON j1.experiment_id = j2.experiment_id
      AND j1.question_idx = j2.question_idx
      AND j1.judge_provider = 'deepseek_v4'
      AND j2.judge_provider = 'azure_gpt5_mini'
@@ -223,11 +291,11 @@ def get_dual_judge_comparison_data(db_path: str = EXP_DB_PATH) -> pd.DataFrame:
 
 
 def get_dual_judge_pareto_data(db_path: str = EXP_DB_PATH) -> pd.DataFrame:
-    
+
     if not os.path.exists(db_path):
         return pd.DataFrame()
     query = """
-    SELECT 
+    SELECT
         e.id as experiment_id,
         e.experiment_name,
         e.model_name,
@@ -247,15 +315,15 @@ def get_dual_judge_pareto_data(db_path: str = EXP_DB_PATH) -> pd.DataFrame:
         ROUND(j_gpt.avg_overall_score, 3) as gpt_overall
     FROM experiments e
     LEFT JOIN detailed_results d ON e.id = d.experiment_id
-    JOIN judge_experiment_summaries j_ds 
-      ON e.id = j_ds.experiment_id 
-     AND j_ds.judge_provider = 'deepseek_v4' 
-     AND j_ds.avg_faithfulness IS NOT NULL 
+    JOIN judge_experiment_summaries j_ds
+      ON e.id = j_ds.experiment_id
+     AND j_ds.judge_provider = 'deepseek_v4'
+     AND j_ds.avg_faithfulness IS NOT NULL
      AND j_ds.avg_faithfulness > 0.05
-    JOIN judge_experiment_summaries j_gpt 
-      ON e.id = j_gpt.experiment_id 
-     AND j_gpt.judge_provider = 'azure_gpt5_mini' 
-     AND j_gpt.avg_faithfulness IS NOT NULL 
+    JOIN judge_experiment_summaries j_gpt
+      ON e.id = j_gpt.experiment_id
+     AND j_gpt.judge_provider = 'azure_gpt5_mini'
+     AND j_gpt.avg_faithfulness IS NOT NULL
      AND j_gpt.avg_faithfulness > 0.05
     GROUP BY e.id
     ORDER BY e.id ASC
@@ -272,7 +340,7 @@ def get_dual_judge_pareto_data(db_path: str = EXP_DB_PATH) -> pd.DataFrame:
 
 
 def get_case_study_questions(db_path: str = EXP_DB_PATH) -> pd.DataFrame:
-    
+
     if not os.path.exists(db_path):
         return pd.DataFrame()
     try:
@@ -284,7 +352,7 @@ def get_case_study_questions(db_path: str = EXP_DB_PATH) -> pd.DataFrame:
 
 
 def get_case_study_answers(question_idx: int, judge_provider: str = "deepseek_v4", db_path: str = EXP_DB_PATH) -> pd.DataFrame:
-    
+
     if not os.path.exists(db_path):
         return pd.DataFrame()
     query = """
@@ -307,7 +375,7 @@ def get_case_study_answers(question_idx: int, judge_provider: str = "deepseek_v4
 
 
 def get_experiments_list(db_path: str = EXP_DB_PATH) -> pd.DataFrame:
-    
+
     if not os.path.exists(db_path):
         return pd.DataFrame()
     try:
@@ -319,7 +387,7 @@ def get_experiments_list(db_path: str = EXP_DB_PATH) -> pd.DataFrame:
 
 
 def get_experiment_detailed_rows(experiment_id: int, judge_provider: str = "deepseek_v4", db_path: str = EXP_DB_PATH) -> pd.DataFrame:
-    
+
     if not os.path.exists(db_path):
         return pd.DataFrame()
     query = """
@@ -329,9 +397,9 @@ def get_experiment_detailed_rows(experiment_id: int, judge_provider: str = "deep
            d.ttft_sec, d.retrieval_duration_sec, d.rerank_duration_sec, d.generation_duration_sec,
            d.total_duration_sec, d.speed_tps, d.visible_tokens, d.thinking_tokens, d.total_tokens
     FROM detailed_results d
-    LEFT JOIN judge_scores j 
-      ON d.experiment_id = j.experiment_id 
-     AND d.question_idx = j.question_idx 
+    LEFT JOIN judge_scores j
+      ON d.experiment_id = j.experiment_id
+     AND d.question_idx = j.question_idx
      AND j.judge_provider = ?
     WHERE d.experiment_id = ?
     ORDER BY d.question_idx ASC
@@ -345,7 +413,7 @@ def get_experiment_detailed_rows(experiment_id: int, judge_provider: str = "deep
 
 
 def get_adversarial_category_breakdown(db_path: str = EXP_DB_PATH) -> pd.DataFrame:
-    
+
     if not os.path.exists(db_path):
         return pd.DataFrame()
     query = """
@@ -364,7 +432,7 @@ def get_adversarial_category_breakdown(db_path: str = EXP_DB_PATH) -> pd.DataFra
 
 
 def get_adversarial_results_for_experiment(exp_id: int, db_path: str = EXP_DB_PATH) -> pd.DataFrame:
-    
+
     if not os.path.exists(db_path):
         return pd.DataFrame()
     try:
@@ -380,7 +448,7 @@ def get_adversarial_results_for_experiment(exp_id: int, db_path: str = EXP_DB_PA
 
 
 def get_operations_summary(db_path: str = EXP_DB_PATH) -> Tuple[pd.DataFrame, Dict[int, Dict[str, Any]], Dict[int, Dict[str, Any]]]:
-    
+
     if not os.path.exists(db_path):
         return pd.DataFrame(), {}, {}
     try:
@@ -411,8 +479,10 @@ __all__ = [
     "save_chat_to_db",
     "delete_chat_from_db",
     "load_chats_from_db",
+    "get_chat_by_id",
     "get_active_chat",
     "create_chat",
+    "insert_assistant_message",
     "delete_experiment_from_db",
     "get_reasoning_eval_data",
     "get_dual_judge_comparison_data",

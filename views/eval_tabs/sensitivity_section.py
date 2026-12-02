@@ -6,7 +6,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from config import EXP_DB_PATH, get_sensitivity_db_path
+from config import get_sensitivity_db_path
 from views.eval_tabs.common import apply_clean_chart_theme
 
 
@@ -114,7 +114,7 @@ def load_overlap_comparison(
     r04_rec = 0.5535
     r04_lat = 50.19
 
-    exp_db_path = EXP_DB_PATH
+    exp_db_path = "data/experiments.db"
     if os.path.exists(exp_db_path):
         conn_exp = None
         try:
@@ -381,7 +381,7 @@ def render_sensitivity_section() -> None:
         cutoffs_recall = [0.28, 0.34, 0.40, 0.50, 0.595, 0.635, 0.67]
         cs_recall, zmin_recall, zmax_recall = _make_stepped_colorscale(cutoffs_recall, colors_quality_steps)
 
-        # Latency Ranges: [20.21s -> 107.22s] (Lower is better -> Reversed color sequence)
+
         colors_latency_steps = [
             "#16a34a",  
             "#84cc16",  
@@ -467,8 +467,6 @@ def render_sensitivity_section() -> None:
             Πρακτικά Συμπεράσματα (Τι αλλάζει στην πράξη)
           </div>
           <div style="display:flex; align-items:stretch; gap:10px; flex-wrap:wrap;">
-
-            <!-- CARD 1: K 1 -> 3 -->
             <div style="flex:1; min-width:240px; background:rgba(22,163,74,0.08); border:1px solid rgba(22,163,74,0.35); border-radius:8px; padding:14px 16px;">
               <div style="font-size:0.82rem; font-weight:700; color:#cbd5e1; letter-spacing:0.02em; margin-bottom:4px;">
                 Αύξηση Budget (K: 1 → 3)
@@ -485,13 +483,9 @@ def render_sensitivity_section() -> None:
                 Σημαντικό άλμα ακρίβειας (p = 0.0045)
               </div>
             </div>
-
-            <!-- ARROW -->
             <div style="display:flex; align-items:center; justify-content:center; color:#64748b; font-size:1.4rem; font-weight:700; padding:0 4px; user-select:none;">
               →
             </div>
-
-            <!-- CARD 2: K 3 -> 5 -->
             <div style="flex:1; min-width:240px; background:rgba(148,163,184,0.06); border:1px solid rgba(148,163,184,0.25); border-radius:8px; padding:14px 16px;">
               <div style="font-size:0.82rem; font-weight:700; color:#cbd5e1; letter-spacing:0.02em; margin-bottom:4px;">
                 Περαιτέρω Αύξηση (K: 3 → 5)
@@ -508,13 +502,9 @@ def render_sensitivity_section() -> None:
                 Πλήρης κορεσμός (πλατό, p = 0.9854)
               </div>
             </div>
-
-            <!-- SEPARATOR -->
             <div style="display:flex; align-items:center; justify-content:center; color:rgba(255,255,255,0.18); font-size:1.3rem; padding:0 4px; user-select:none;">
               |
             </div>
-
-            <!-- CARD 3: CHUNK SIZE -->
             <div style="flex:1; min-width:240px; background:rgba(148,163,184,0.06); border:1px solid rgba(148,163,184,0.25); border-radius:8px; padding:14px 16px;">
               <div style="font-size:0.82rem; font-weight:700; color:#cbd5e1; letter-spacing:0.02em; margin-bottom:4px;">
                 Μέγεθος Chunk (256 ↔ 1024)
@@ -548,8 +538,6 @@ def render_sensitivity_section() -> None:
           </div>
 
           <div style="display:flex; align-items:center; justify-content:space-between; gap:14px; flex-wrap:wrap;">
-
-            <!-- PRODUCTION RUN 04 -->
             <div style="flex:1; min-width:280px; background:rgba(56,189,248,0.05); border:1px solid rgba(56,189,248,0.25); border-radius:8px; padding:12px 16px;">
               <div style="display:flex; align-items:center; justify-content:space-between; padding-bottom:8px; border-bottom:1px solid rgba(56,189,248,0.20);">
                 <span style="font-size:clamp(0.92rem, 1.3vw, 1.15rem); font-weight:800; color:#38bdf8;">Production Run 04</span>
@@ -571,28 +559,19 @@ def render_sensitivity_section() -> None:
                 </div>
               </div>
             </div>
-
-            <!-- DELTA WITH GIANT < AND > (SVG SHAPES) -->
             <div style="display:flex; align-items:center; justify-content:center; gap:10px; flex-shrink:0; margin:0 auto;">
-              <!-- GIANT < (LEFT, RED SHAPE) -->
               <svg viewBox="0 0 24 46" fill="none" xmlns="http://www.w3.org/2000/svg" style="height:clamp(38px, 4.8vw, 54px); width:auto; display:block; flex-shrink:0;">
                 <path d="M18 7L6 23L18 39" stroke="#ef4444" stroke-width="3.8" stroke-linecap="round" stroke-linejoin="round"/>
               </svg>
-
-              <!-- DELTA CARD -->
               <div style="text-align:center; padding:8px 14px; background:rgba(255,255,255,0.04); border:1px solid rgba(255,255,255,0.10); border-radius:8px; min-width:120px;">
                 <div style="font-size:0.68rem; color:#94a3b8; font-weight:700; text-transform:uppercase; letter-spacing:0.04em;">Διαφορά (Δ)</div>
                 <div style="font-size:clamp(1.20rem, 1.8vw, 1.45rem); font-weight:850; color:#ffffff; line-height:1.15; margin:2px 0;">{comp['delta_ov']:+.4f}</div>
                 <div style="font-size:0.72rem; color:#34d399; font-weight:700;">+{comp['pct_ov']:.1f}% Overall</div>
               </div>
-
-              <!-- GIANT > (RIGHT, GREEN SHAPE) -->
               <svg viewBox="0 0 24 46" fill="none" xmlns="http://www.w3.org/2000/svg" style="height:clamp(38px, 4.8vw, 54px); width:auto; display:block; flex-shrink:0;">
                 <path d="M6 7L18 23L6 39" stroke="#10b981" stroke-width="3.8" stroke-linecap="round" stroke-linejoin="round"/>
               </svg>
             </div>
-
-            <!-- SENSITIVITY GRID -->
             <div style="flex:1; min-width:280px; background:rgba(168,85,247,0.05); border:1px solid rgba(168,85,247,0.25); border-radius:8px; padding:12px 16px;">
               <div style="display:flex; align-items:center; justify-content:space-between; padding-bottom:8px; border-bottom:1px solid rgba(168,85,247,0.20);">
                 <span style="font-size:clamp(0.92rem, 1.3vw, 1.15rem); font-weight:800; color:#c084fc;">Μελέτη Ευαισθησίας</span>

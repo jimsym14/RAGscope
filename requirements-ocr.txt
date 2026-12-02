@@ -1,0 +1,3 @@
+# Optional PDF rendering for temporary chat-file extraction and the standalone PDF audit.
+-r requirements.txt
+PyMuPDF>=1.24,<2

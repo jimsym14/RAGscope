@@ -46,6 +46,9 @@ data/checkpoints/
 # Logs and temporary files
 data/generation_logs.txt
 data/hardware_micro_benchmark*.csv
+data/document_audits/
+data/indexed_sources/
+data/eval_indexes/
 tmp/
 scratch/
 

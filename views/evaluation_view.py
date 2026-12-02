@@ -1,9 +1,7 @@
 import sqlite3
-from types import SimpleNamespace
 from typing import Any
 import streamlit as st
-from config import JUDGE_DISPLAY
-from dashboard_data import validate_experiments_db
+import judge_providers
 from ui.icons import (
     get_database_icon,
     get_file_text_icon,
@@ -23,6 +21,7 @@ from views.eval_tabs.tab_architecture import render_tab_architecture
 from views.eval_tabs.tab_case_studies import render_tab_case_studies
 from views.eval_tabs.tab_judge_comparison import render_tab_judge_comparison
 from views.eval_tabs.tab_leaderboard import render_tab_leaderboard
+from views.eval_tabs.tab_operations import render_tab_operations
 from views.eval_tabs.tab_reasoning import render_tab_reasoning
 
 __all__ = [
@@ -34,13 +33,7 @@ __all__ = [
 
 
 def render_evaluation_view(idx: Any) -> None:
-    database_error = validate_experiments_db(EXP_DB_PATH)
-    if database_error:
-        st.error("Evaluation results could not be loaded. The Chat page remains available.")
-        with st.expander("Technical details"):
-            st.code(database_error)
-        st.stop()
-
+    
     health = get_cached_system_health()
 
     st.markdown(_JUDGE_PEEK_CONTROLLER_HTML, unsafe_allow_html=True)
@@ -92,11 +85,8 @@ def render_evaluation_view(idx: Any) -> None:
     if st.session_state.get("tab7_judge_selector") != active_judge:
         st.session_state["tab7_judge_selector"] = active_judge
 
-    provider_names = JUDGE_DISPLAY[active_judge]
-    active_provider = SimpleNamespace(
-        display_name=provider_names["display_name"],
-        short_name=provider_names["short_name"],
-    )
+    active_provider = judge_providers.get_judge_provider(active_judge)
+    is_judge_ready, judge_status_msg, judge_meta = active_provider.is_configured()
 
     with sqlite3.connect(EXP_DB_PATH) as conn:
         try:
@@ -118,7 +108,6 @@ def render_evaluation_view(idx: Any) -> None:
 
     led_ollama = "#22c55e" if health['ollama_running'] else "#ef4444"
     ollama_text = "Ollama" if health['ollama_running'] else "Offline"
-    chroma_meta = "Local index available" if health["chromadb_ready"] else "Optional for Chat; not needed for Dashboard"
 
     active_judge_display = "GPT-5 Mini" if active_judge == "azure_gpt5_mini" else "DeepSeek V4 Flash"
     judge_icon = get_judge_icon_svg(active_judge, size=22, opacity=1.0, grayscale=False)
@@ -128,14 +117,14 @@ def render_evaluation_view(idx: Any) -> None:
         st.markdown(f"""
         <div class="eval-kpi-card">
             <div class="eval-kpi-label" style="display: flex; justify-content: space-between; align-items: center;">
-                <span>Local Model Server (optional)</span>
+                <span>Local LLM Server</span>
                 {get_server_icon()}
             </div>
             <div class="eval-kpi-val" style="color: {led_ollama}; display: flex; align-items: center; gap: 8px;">
                 <span class="status-pulse-dot" style="background-color:{led_ollama}; color:{led_ollama};"></span>
                 <span>{ollama_text}</span>
             </div>
-            <div class="eval-kpi-meta">Only needed for Chat</div>
+            <div class="eval-kpi-meta">Metal GPU • Apple M3</div>
         </div>
         """, unsafe_allow_html=True)
 
@@ -149,7 +138,7 @@ def render_evaluation_view(idx: Any) -> None:
             <div class="eval-kpi-val">
                 {health['chromadb_chunks_count']:,} <span class="eval-kpi-denom">Chunks</span>
             </div>
-            <div class="eval-kpi-meta">{chroma_meta}</div>
+            <div class="eval-kpi-meta">Active Retrieval Index · 3,537 Synthesis Nodes</div>
         </div>
         """, unsafe_allow_html=True)
 
@@ -187,29 +176,27 @@ def render_evaluation_view(idx: Any) -> None:
         for w in health["warnings"]:
             st.warning(f"Σημείωση συστήματος: {w}", icon=":material/warning:")
 
-    tab_pareto, tab_rq2, tab_rq3, tab_adversarial, tab_inspect, tab_judge = st.tabs([
+    # Only the open tab is drawn (on_change="rerun" + tab.open). Drawing all seven tabs'
+    # charts on every visit made the page take seconds to appear.
+    tabs = st.tabs([
         ":material/dashboard: Overview",
         ":material/account_tree: Ablation",
         ":material/psychology: Reasoning",
         ":material/security: Robustness",
         ":material/science: Case Studies",
+        ":material/database: Operations",
         ":material/compare_arrows: Judge Comparison",
-    ])
-
-    with tab_pareto:
-        render_tab_leaderboard(active_judge, active_provider)
-
-    with tab_rq2:
-        render_tab_architecture(active_judge, active_provider)
-
-    with tab_rq3:
-        render_tab_reasoning(active_judge, active_provider)
-
-    with tab_adversarial:
-        render_tab_adversarial()
-
-    with tab_inspect:
-        render_tab_case_studies(active_judge, active_provider)
-
-    with tab_judge:
-        render_tab_judge_comparison()
+    ], on_change="rerun", key="evaluation_tabs")
+    renderers = (
+        lambda: render_tab_leaderboard(active_judge, active_provider),
+        lambda: render_tab_architecture(active_judge, active_provider),
+        lambda: render_tab_reasoning(active_judge, active_provider),
+        render_tab_adversarial,
+        lambda: render_tab_case_studies(active_judge, active_provider),
+        lambda: render_tab_operations(active_judge, active_provider, is_judge_ready),
+        render_tab_judge_comparison,
+    )
+    for tab, render in zip(tabs, renderers):
+        with tab:
+            if tab.open:
+                render()

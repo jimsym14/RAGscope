@@ -1,5 +1,6 @@
 import json
 import os
+import time
 import urllib.request
 from typing import Any, Dict, List, Optional
 from dotenv import load_dotenv
@@ -119,7 +120,7 @@ MODEL_BENCHMARK_PRESETS: Dict[str, Dict[str, Any]] = {
         "similarity_top_k": 5,
         "bm25_top_k": 5,
         "top_k": 3,
-        "hyde_hypo_max_tokens": 128,
+        "hyde_num_predict": 160,
         "context_window": MODEL_REGISTRY["llama3.1:8b"]["default_context"],
         "request_timeout": 0,
         "enable_timeout": False,
@@ -135,7 +136,7 @@ MODEL_BENCHMARK_PRESETS: Dict[str, Dict[str, Any]] = {
         "similarity_top_k": 5,
         "bm25_top_k": 5,
         "top_k": 3,
-        "hyde_hypo_max_tokens": 128,
+        "hyde_num_predict": 160,
         "context_window": MODEL_REGISTRY["llama3.2:3b"]["default_context"],
         "request_timeout": 0,
         "enable_timeout": False,
@@ -151,7 +152,7 @@ MODEL_BENCHMARK_PRESETS: Dict[str, Dict[str, Any]] = {
         "similarity_top_k": 5,
         "bm25_top_k": 5,
         "top_k": 3,
-        "hyde_hypo_max_tokens": 128,
+        "hyde_num_predict": 160,
         "context_window": MODEL_REGISTRY["deepseek-r1:8b"]["default_context"],
         "request_timeout": 0,
         "enable_timeout": False,
@@ -167,7 +168,7 @@ MODEL_BENCHMARK_PRESETS: Dict[str, Dict[str, Any]] = {
         "similarity_top_k": 5,
         "bm25_top_k": 5,
         "top_k": 3,
-        "hyde_hypo_max_tokens": 128,
+        "hyde_num_predict": 160,
         "context_window": MODEL_REGISTRY["qwen3.5:9b"]["default_context"],
         "request_timeout": 0,
         "enable_timeout": False,
@@ -183,7 +184,7 @@ MODEL_BENCHMARK_PRESETS: Dict[str, Dict[str, Any]] = {
         "similarity_top_k": 5,
         "bm25_top_k": 5,
         "top_k": 3,
-        "hyde_hypo_max_tokens": 128,
+        "hyde_num_predict": 160,
         "context_window": MODEL_REGISTRY["gemma4:latest"]["default_context"],
         "request_timeout": 0,
         "enable_timeout": False,
@@ -198,17 +199,31 @@ MODEL_BENCHMARK_PRESETS: Dict[str, Dict[str, Any]] = {
 }
 
 
-def get_available_ollama_models() -> List[str]:
+_OLLAMA_MODELS_CACHE: Dict[str, Any] = {"models": None, "ts": 0.0}
+
+
+def get_available_ollama_models(force_refresh: bool = False) -> List[str]:
+    now = time.time()
+    if not force_refresh and _OLLAMA_MODELS_CACHE["models"] is not None and (now - _OLLAMA_MODELS_CACHE["ts"] < 60.0):
+        return list(_OLLAMA_MODELS_CACHE["models"])
+
     try:
         req = urllib.request.Request("http://localhost:11434/api/tags", headers={"User-Agent": "RAGscope"})
         with urllib.request.urlopen(req, timeout=2.0) as resp:
             if resp.status == 200:
                 data = json.loads(resp.read().decode("utf-8"))
                 models = [m.get("name") for m in data.get("models", []) if m.get("name")]
-                return models
+                if models:
+                    _OLLAMA_MODELS_CACHE["models"] = models
+                    _OLLAMA_MODELS_CACHE["ts"] = now
+                    return list(models)
     except Exception:
         pass
-    return []
+
+    fallback = DEFAULT_MODELS
+    _OLLAMA_MODELS_CACHE["models"] = fallback
+    _OLLAMA_MODELS_CACHE["ts"] = now
+    return list(fallback)
 
 
 JUDGE_DISPLAY = {

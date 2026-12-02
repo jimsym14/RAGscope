@@ -4,6 +4,7 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
+import evaluation_engine as ee
 from views.eval_tabs.common import (
     EXP_DB_PATH,
     MODEL_COLORS,

@@ -25,7 +25,7 @@ def render_tab_reasoning(active_judge: str, active_provider: Any) -> None:
     det_df = get_reasoning_eval_data(judge_provider=active_judge)
 
     if det_df.empty:
-        st.info("Δεν υπάρχουν καταγεγραμμένα πειράματα με tokens συλλογιστικής. Εκτελέστε ένα πείραμα με το `deepseek-r1:8b` ακολουθώντας το research setup guide.", icon=":material/info:")
+        st.info("Δεν υπάρχουν καταγεγραμμένα πειράματα με tokens συλλογιστικής. Εκτελέστε ένα πείραμα με το `deepseek-r1:8b` από την καρτέλα 'Operations'.", icon=":material/info:")
         return
 
     compare_judge = "deepseek_v4" if active_judge == "azure_gpt5_mini" else "azure_gpt5_mini"

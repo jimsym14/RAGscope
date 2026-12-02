@@ -2,22 +2,129 @@ import os
 import time
 from typing import Any, Callable, Dict, List
 import streamlit as st
+
+from views import answer_settings
 from db import delete_chat_from_db
-from document_pipeline import (
-    delete_document_from_index,
-    get_chatbot_collection,
-    get_indexed_files_summary,
-    process_and_index_files,
-)
+from request_manager import get_request_manager
 from config import MODEL_REGISTRY
 from ui.assets import logo_b64
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+def _style_sidebar_slider_fill(key: str, value: int, minimum: int, maximum: int) -> None:
+    """Color the selected part of the current React Aria slider track."""
+    percent = max(0.0, min(100.0, 100 * (value - minimum) / (maximum - minimum)))
+    st.html(f"""
+    <style>
+      [data-testid="stSidebar"] .st-key-{key} [data-testid="stSlider"]
+      div[data-orientation="horizontal"][style*="position: relative"] > div:first-child {{
+        background: linear-gradient(90deg, #ed4763 0%, #ed4763 {percent:.2f}%, #68615e {percent:.2f}%, #68615e 100%) !important;
+      }}
+    </style>
+    """)
+
+
+def _activate_quick_prompt(prompt: str) -> None:
+    """Queue the prompt and move to chat before the next full app run."""
+    st.session_state.trigger_prompt = prompt
+    st.session_state.current_page = "chat"
+    st.query_params["page"] = "chat"
+
+
+SIDEBAR_SLIDER_DESIGN_HTML = """
+<div data-ragscope-hidden="true" style="display:none;height:0;width:0;overflow:hidden;margin:0;padding:0;">
+<script>
+(function() {
+    const doc = (window.parent && window.parent.document) ? window.parent.document : document;
+    if (doc._ragscope_slider_design_v3_attached) return;
+    doc._ragscope_slider_design_v3_attached = true;
+
+    function decorate() {
+        doc.querySelectorAll('[data-testid="stSidebar"] [data-testid="stSlider"]').forEach(function(root) {
+            const input = root.querySelector('input[type="range"]');
+            const track = root.querySelector('div[data-orientation="horizontal"][style*="position: relative"] > div:first-child');
+            if (!input || !track) return;
+            const min = Number(input.min), max = Number(input.max), value = Number(input.value);
+            if (!Number.isFinite(min) || !Number.isFinite(max) || max <= min || !Number.isFinite(value)) return;
+
+            const rootRect = root.getBoundingClientRect();
+            const trackRect = track.getBoundingClientRect();
+            root.querySelectorAll('.rag-slider-limit').forEach(function(el) { el.remove(); });
+            let readout = root.querySelector('.rag-slider-readout');
+            if (!readout) {
+                readout = doc.createElement('span');
+                readout.className = 'rag-slider-readout';
+                readout.setAttribute('aria-hidden', 'true');
+                root.appendChild(readout);
+            }
+            readout.textContent = input.value;
+
+            const step = Number(input.step);
+            const divisions = Number.isFinite(step) && step > 0 ? Math.round((max - min) / step) : 0;
+            const tickCount = Math.min(32, Math.max(2, divisions + 1));
+            let ticks = root.querySelector('.rag-slider-ticks');
+            if (!ticks) {
+                ticks = doc.createElement('div');
+                ticks.className = 'rag-slider-ticks';
+                ticks.setAttribute('aria-hidden', 'true');
+                root.appendChild(ticks);
+            }
+            if (ticks.childElementCount !== tickCount) {
+                ticks.replaceChildren(...Array.from({length: tickCount}, function() {
+                    const tick = doc.createElement('span');
+                    tick.className = 'rag-slider-tick';
+                    return tick;
+                }));
+            }
+            ticks.style.left = (trackRect.left - rootRect.left) + 'px';
+            ticks.style.top = (trackRect.bottom - rootRect.top - 1) + 'px';
+            ticks.style.width = trackRect.width + 'px';
+
+            function endcap(name, x) {
+                let mark = root.querySelector('.rag-slider-endcap--' + name);
+                if (!mark) {
+                    mark = doc.createElement('span');
+                    mark.className = 'rag-slider-endcap rag-slider-endcap--' + name;
+                    mark.setAttribute('aria-hidden', 'true');
+                    root.appendChild(mark);
+                }
+                mark.style.left = (x - rootRect.left) + 'px';
+                mark.style.top = (trackRect.top - rootRect.top + trackRect.height / 2 - 3.5) + 'px';
+            }
+            endcap('min', trackRect.left);
+            endcap('max', trackRect.right);
+
+            const percent = Math.max(0, Math.min(100, 100 * (value - min) / (max - min)));
+            track.style.setProperty('background', 'linear-gradient(90deg, #ed4763 0%, #ed4763 ' + percent + '%, #68615e ' + percent + '%, #68615e 100%)', 'important');
+        });
+    }
+
+    let pending = false;
+    function schedule() {
+        if (pending) return;
+        pending = true;
+        window.requestAnimationFrame(function() {
+            pending = false;
+            decorate();
+        });
+    }
+    schedule();
+    doc.addEventListener('input', schedule, true);
+    doc.addEventListener('change', schedule, true);
+    doc.addEventListener('pointermove', schedule, {capture: true, passive: true});
+    doc.addEventListener('pointerup', schedule, true);
+    window.addEventListener('resize', schedule, {passive: true});
+    new MutationObserver(schedule).observe(doc.body, {childList: true, subtree: true});
+})();
+</script>
+</div>
+"""
+
+
 @st.dialog("Environment Configuration (.env)", width="large")
 def edit_env_dialog() -> None:
-    
+
     st.caption("Επεξεργασία κλειδιών API (Azure OpenAI, DeepSeek) και μεταβλητών περιβάλλοντος.")
     env_path = os.path.join(BASE_DIR, ".env")
 
@@ -51,78 +158,199 @@ def edit_env_dialog() -> None:
             st.rerun()
 
 
+SIDEBAR_DELETE_ANIMATION_HTML = """
+<div data-ragscope-hidden="true" style="display:none;height:0;width:0;overflow:hidden;margin:0;padding:0;">
+<script>
+(function() {
+    function setupDeleteAnimation() {
+        const doc = (window.parent && window.parent.document) ? window.parent.document : document;
+        if (doc._ragscope_del_attached) return;
+        doc._ragscope_del_attached = true;
+
+        function markDeleting(el) {
+            if (!el) return;
+            const btn = el.closest('button');
+            if (!btn) return;
+            const delContainer = btn.closest('div[class*="st-key-chat_del_"]');
+            const hasDelKey = (btn.getAttribute('key') || '').startsWith('chat_del_') || (btn.id || '').includes('chat_del_');
+            if (!delContainer && !hasDelKey) return;
+
+            const row = btn.closest('div[data-testid="stHorizontalBlock"]');
+            if (row) {
+                row.classList.add('chat-item-deleting');
+                btn.style.pointerEvents = 'none';
+            }
+        }
+
+        doc.addEventListener('click', function(e) {
+            const target = e.target;
+            window.setTimeout(function() { markDeleting(target); }, 0);
+        }, true);
+    }
+    setupDeleteAnimation();
+})();
+</script>
+</div>
+"""
+
 def render_sidebar(
     models: List[str],
     test_prompts: List[Dict[str, Any]],
     on_model_change: Callable[[], None],
-    get_chroma_collection: Callable[[], Any],
     current_page: str
 ) -> None:
-    
+
     with st.sidebar:
+        st.html(SIDEBAR_SLIDER_DESIGN_HTML, unsafe_allow_javascript=True)
         if logo_b64:
             st.markdown(
-                f'<div style="margin-bottom:12px; text-align:center;"><img src="data:image/svg+xml;base64,{logo_b64}" style="width:140px; filter:invert(1);" alt="RAGscope"/></div>',
+                f'<div class="sidebar-logo-container">'
+                f'<img src="data:image/svg+xml;base64,{logo_b64}" class="sidebar-logo-img" alt="RAGscope"/>'
+                f'</div>',
                 unsafe_allow_html=True
             )
+
         st.markdown('<div class="sidebar-section-title">Navigation</div>', unsafe_allow_html=True)
         col_nav1, col_nav2 = st.columns(2)
         with col_nav1:
-            if st.button("Chat", icon=":material/chat:", key="nav_btn_chat", width="stretch", type="primary" if current_page == "chat" else "secondary"):
+            indexing_active = bool(st.session_state.get("indexing_active", False))
+            chat_label = "Indexing…" if indexing_active else "Chat"
+            chat_icon = ":material/progress_activity:" if indexing_active else ":material/chat:"
+            if st.button(chat_label, icon=chat_icon, key="nav_btn_chat", width="stretch", disabled=indexing_active, type="primary" if current_page == "chat" else "secondary"):
                 if st.session_state.current_page != "chat":
                     st.session_state.current_page = "chat"
                     st.query_params["page"] = "chat"
                     st.rerun()
         with col_nav2:
-            if st.button("Evaluation", icon=":material/leaderboard:", key="nav_btn_eval", width="stretch", type="primary" if current_page == "evaluation" else "secondary"):
+            if st.button("Evaluation", icon=":material/leaderboard:", key="nav_btn_eval", width="stretch", disabled=indexing_active, type="primary" if current_page == "evaluation" else "secondary"):
                 if st.session_state.current_page != "evaluation":
                     st.session_state.current_page = "evaluation"
                     st.query_params["page"] = "evaluation"
                     st.rerun()
 
-        if st.button("New Conversation", icon=":material/add:", type="primary", width="stretch"):
-            st.session_state.active_id = None
-            if st.session_state.current_page != "chat":
-                st.session_state.current_page = "chat"
-                st.query_params["page"] = "chat"
-            st.rerun()
+        if st.button(
+            "Knowledge base",
+            icon=":material/database:",
+            key="nav_btn_knowledge",
+            width="stretch",
+            type="primary" if current_page == "knowledge" else "secondary",
+        ):
+            if current_page != "knowledge":
+                st.session_state.current_page = "knowledge"
+                st.query_params["page"] = "knowledge"
+                st.rerun()
 
-        st.markdown('<div class="sidebar-section-title">Conversations</div>', unsafe_allow_html=True)
-        chats_list = st.session_state.get("chats", [])
-        if chats_list:
-            chat_container = st.container(height=220) if len(chats_list) > 5 else st.container()
-            with chat_container:
-                for c in reversed(chats_list):
-                    col1, col2 = st.columns([0.82, 0.18], gap="small", vertical_alignment="center")
-                    is_active = c["id"] == st.session_state.get("active_id") and current_page == "chat"
-                    display_title = c.get("title", "Conversation")
+        if current_page == "knowledge" and indexing_active:
+            st.caption("Indexing is running in the main workspace.")
+            st.markdown(
+                """<style>
+                @keyframes ragscope-busy-spin { to { transform: rotate(360deg); } }
+                [data-testid="stSidebar"] .st-key-nav_btn_chat .material-symbols-rounded,
+                [data-testid="stSidebar"] [class*="st-key-prompt_btn_"] .material-symbols-rounded {
+                    animation: ragscope-busy-spin 1s linear infinite !important;
+                }
+                </style>""",
+                unsafe_allow_html=True,
+            )
+            with st.expander("Quick prompts", expanded=True, icon=":material/bolt:"):
+                for tp in test_prompts:
+                    st.button(
+                        f"{tp['label']}",
+                        key=f"prompt_btn_{tp['id']}",
+                        width="stretch",
+                        icon=":material/progress_activity:",
+                        disabled=True,
+                    )
+            return
 
-                    with col1:
-                        if st.button(
-                            display_title,
-                            key=f"chat_nav_{c['id']}",
-                            icon=":material/chat_bubble:",
-                            width="stretch",
-                            type="primary" if is_active else "secondary"
-                        ):
-                            st.session_state.active_id = c["id"]
-                            if st.session_state.current_page != "chat":
-                                st.session_state.current_page = "chat"
-                                st.query_params["page"] = "chat"
-                            st.rerun()
-                    with col2:
-                        if st.button("", key=f"chat_del_{c['id']}", icon=":material/delete:", width="stretch"):
-                            delete_chat_from_db(c["id"])
-                            st.session_state.chats = [chat for chat in chats_list if chat["id"] != c["id"]]
-                            if st.session_state.get("active_id") == c["id"]:
-                                st.session_state.active_id = None
-                            st.rerun()
-        else:
-            st.caption("No past conversations.")
+        if current_page != "knowledge":
+            if st.button("New Conversation", icon=":material/add:", type="primary", width="stretch"):
+                st.session_state.active_id = None
+                if st.query_params.get("chat"):
+                    del st.query_params["chat"]
+                if st.session_state.current_page != "chat":
+                    st.session_state.current_page = "chat"
+                    st.query_params["page"] = "chat"
+                st.rerun()
+
+            st.markdown('<div class="sidebar-section-title">Conversations</div>', unsafe_allow_html=True)
+            chats_list = st.session_state.get("chats", [])
+            if chats_list:
+                st.html(SIDEBAR_DELETE_ANIMATION_HTML, unsafe_allow_javascript=True)
+                chat_container = st.container(height=220) if len(chats_list) > 5 else st.container()
+                with chat_container:
+                    for c in reversed(chats_list):
+                        col1, col2 = st.columns([0.82, 0.18], gap="small", vertical_alignment="center")
+                        is_active = c["id"] == st.session_state.get("active_id") and current_page == "chat"
+                        display_title = c.get("title", "Conversation")
+
+                        with col1:
+                            if st.button(
+                                display_title,
+                                key=f"chat_nav_{c['id']}",
+                                icon=":material/chat_bubble:",
+                                width="stretch",
+                                type="primary" if is_active else "secondary"
+                            ):
+                                st.session_state.active_id = c["id"]
+                                st.query_params["chat"] = c["id"]
+                                if st.session_state.current_page != "chat":
+                                    st.session_state.current_page = "chat"
+                                    st.query_params["page"] = "chat"
+                                st.rerun()
+                        with col2:
+                            if st.button("", key=f"chat_del_{c['id']}", icon=":material/delete:", width="stretch"):
+                                active_chat_id = st.session_state.get("active_id")
+                                url_chat_id = st.query_params.get("chat")
+                                was_viewing_deleted_chat = (
+                                    current_page == "chat"
+                                    and (
+                                        active_chat_id == c["id"]
+                                        or url_chat_id == c["id"]
+                                    )
+                                )
+
+
+
+                                get_request_manager().cancel_chat(c["id"])
+                                delete_chat_from_db(c["id"])
+                                st.session_state.chats = [chat for chat in chats_list if chat["id"] != c["id"]]
+                                if active_chat_id == c["id"]:
+                                    st.session_state.active_id = None
+                                if url_chat_id == c["id"]:
+                                    del st.query_params["chat"]
+                                if was_viewing_deleted_chat:
+                                    st.session_state.active_id = None
+                                    st.query_params["page"] = "chat"
+                                    st.session_state.current_page = "chat"
+                                    st.session_state.chat_flash_message = "Chat deleted. You’re on a fresh conversation."
+                                st.rerun()
+            else:
+                st.caption("No past conversations.")
 
         st.markdown('<div class="sidebar-section-title">RAG Configuration</div>', unsafe_allow_html=True)
-        with st.expander("General Settings", expanded=True):
-            st.selectbox("LLM Model", models, key="selected_model", on_change=on_model_change)
+        with st.expander("Model & generation", expanded=True):
+            col_m1, col_m2 = st.columns([0.84, 0.16], gap="small", vertical_alignment="bottom")
+            with col_m1:
+                _model_key = answer_settings.mirror_key("sb_", "selected_model")
+
+                def _on_sidebar_model():
+                    st.session_state["selected_model"] = st.session_state[_model_key]
+                    on_model_change()
+                    answer_settings.bump_version()
+
+                st.selectbox("LLM Model", models, key=_model_key, on_change=_on_sidebar_model)
+            with col_m2:
+                from config import get_available_ollama_models
+                if st.button("", icon=":material/refresh:", key="btn_refresh_ollama_models", help="Refresh local Ollama models"):
+                    refreshed = get_available_ollama_models(force_refresh=True)
+                    if refreshed:
+                        st.session_state["ollama_models"] = refreshed
+                        cur_m = st.session_state.get("selected_model")
+                        if cur_m not in refreshed:
+                            st.session_state["selected_model"] = "llama3.1:8b" if "llama3.1:8b" in refreshed else refreshed[0]
+                    answer_settings.bump_version()
+                    st.rerun()
 
             cur_model = st.session_state.get("selected_model", models[0] if models else "")
             m_meta = MODEL_REGISTRY.get(cur_model, {})
@@ -140,153 +368,60 @@ def render_sidebar(
                     options=THINKING_BUDGET_OPTIONS,
                     format_func=lambda x: THINKING_BUDGET_LABELS.get(x, str(x)),
                     horizontal=True,
-                    key="max_thinking",
+                    key=answer_settings.mirror_key("sb_", "max_thinking"),
+                    on_change=lambda: st.session_state.__setitem__(
+                        "max_thinking", st.session_state[answer_settings.mirror_key("sb_", "max_thinking")]),
                     help="Safety token budget for reasoning & generation."
                 )
 
-            st.slider("Context Window", 2048, 32768, step=1024, key="context_window", help="Lower this if heavy models hang or run out of memory.")
+            st.slider(
+                "Context window (tokens)",
+                min_value=2048,
+                max_value=32768,
+                step=1024,
+                key=answer_settings.mirror_key("sb_", "context_window"),
+                on_change=lambda: st.session_state.__setitem__(
+                    "context_window", st.session_state[answer_settings.mirror_key("sb_", "context_window")]),
+                help="More context can improve long-document answers, but uses more memory. Model defaults are selected automatically.",
+            )
+            _style_sidebar_slider_fill(answer_settings.mirror_key("sb_", "context_window"), int(st.session_state.get("context_window", 8192)), 2048, 32768)
 
             def _on_timeout_toggle():
                 if not st.session_state.get("enable_timeout"):
                     st.session_state["request_timeout"] = 0
+                elif int(st.session_state.get("request_timeout", 0) or 0) < 30:
+                    st.session_state["request_timeout"] = 120
 
             enable_to = st.toggle("Enable Request Timeout", key="enable_timeout", on_change=_on_timeout_toggle)
             if enable_to:
-                st.slider("Timeout Limit (seconds)", 0, 600, 120, step=10, key="request_timeout", help="Max time to wait for model response. 0 = 0 seconds.")
-
-        with st.expander("Retrieval", expanded=True):
-            st.markdown('<div class="retrieval-section-label">Candidates</div>', unsafe_allow_html=True)
-            st.markdown(
-                '<div class="retrieval-candidate-summary"><span>Top candidates</span>'
-                '<span class="retrieval-candidate-badge">15 · RRF</span></div>',
-                unsafe_allow_html=True,
-            )
-
-            st.markdown('<div class="retrieval-section-divider"></div>', unsafe_allow_html=True)
-            st.markdown('<div class="retrieval-section-label">Hybrid search</div>', unsafe_allow_html=True)
-            st.toggle(
-                "BM25",
-                key="use_bm25",
-                help="Add keyword results to vector search and combine both lists with RRF.",
-            )
-
-            st.markdown('<div class="retrieval-section-divider"></div>', unsafe_allow_html=True)
-            st.markdown('<div class="retrieval-section-label">Answer context</div>', unsafe_allow_html=True)
-            st.toggle(
-                "Cross-Encoder Reranker",
-                key="use_reranker",
-                help="Rerank the candidate set before choosing the final context.",
-            )
-            context_options = [3, 5, 8, 10, 15]
-            current_context = st.session_state.get("top_k", 3)
-            try:
-                current_context = int(current_context)
-            except (TypeError, ValueError):
-                current_context = 3
-            if current_context not in context_options:
-                st.session_state["top_k"] = min(context_options, key=lambda value: abs(value - current_context))
-            st.selectbox(
-                "Final context",
-                options=context_options,
-                key="top_k",
-                help="Chunks passed to the answer model.",
-            )
-
-            st.markdown('<div class="retrieval-section-divider"></div>', unsafe_allow_html=True)
-            st.markdown('<div class="retrieval-section-label">Query transformation</div>', unsafe_allow_html=True)
-            def _on_hyde_toggle():
-                if st.session_state.get("use_hyde"):
-                    st.session_state["use_hyde_lite"] = False
-
-            def _on_hyde_lite_toggle():
-                if st.session_state.get("use_hyde_lite"):
-                    st.session_state["use_hyde"] = False
-
-            st.toggle("HyDE", key="use_hyde", on_change=_on_hyde_toggle, help="Write a hypothetical query with the selected model before retrieval.")
-            if not str(st.session_state.get("selected_model", "")).startswith("llama3.2:3b"):
-                st.toggle("HyDE Lite · 3B", key="use_hyde_lite", on_change=_on_hyde_lite_toggle, help="Write the hypothetical query with Llama 3.2 3B; the selected model still answers.")
-            else:
-                st.session_state["use_hyde_lite"] = False
-
-        st.markdown('<div class="sidebar-section-title">Quick Prompts</div>', unsafe_allow_html=True)
-        with st.expander("Quick Prompts", expanded=False, icon=":material/bolt:"):
-            st.caption("Select a prompt to quickly test against active model:")
-            for tp in test_prompts:
-                if st.button(f"{tp['label']}", key=f"prompt_btn_{tp['id']}", width="stretch"):
-                    st.session_state.trigger_prompt = tp["prompt"]
-                    if st.session_state.current_page != "chat":
-                        st.session_state.current_page = "chat"
-                        st.query_params["page"] = "chat"
-                    st.rerun()
-
-        with st.expander("Indexed Documents & Targeting", expanded=True):
-            try:
-                coll = get_chatbot_collection()
-                file_counts = get_indexed_files_summary(coll)
-                all_docs = list(file_counts.keys())
-
-                st.markdown('<div class="sidebar-section-title">Document Processing</div>', unsafe_allow_html=True)
-                with st.container(border=True):
-                    st.slider("Chunk Size (Tokens)", 128, 1024, step=64, key="chunk_size", help="Controls how large the text pieces are when indexing PDFs. To apply a new size, delete and re-upload the document.")
-
-                st.markdown('<div class="sidebar-section-title">Targeting & Filtering</div>', unsafe_allow_html=True)
-                with st.container(border=True):
-                    st.multiselect("Target Specific Files (@file)", all_docs, key="ui_file_includes", help="Only search within these documents.")
-                    st.multiselect("Exclude Specific Files (@without)", all_docs, key="ui_file_excludes", help="Never search within these documents.")
-
-                st.markdown('<div class="sidebar-section-title">Database</div>', unsafe_allow_html=True)
-                uploader_key = f"sidebar_files_uploader_{st.session_state.get('sidebar_uploader_key', 0)}"
-                sidebar_files = st.file_uploader(
-                    "Upload PDF Filings",
-                    type=["pdf"],
-                    accept_multiple_files=True,
-                    key=uploader_key,
-                    help="Upload PDF filings to index and vectorize into ChromaDB."
+                st.slider(
+                    "Timeout limit (seconds)",
+                    min_value=30,
+                    max_value=600,
+                    value=120,
+                    step=30,
+                    key="request_timeout",
+                    help="How long to wait before stopping a slow model response. Turn the timeout off to wait without a limit.",
                 )
-                if sidebar_files:
-                    if st.button("Index Uploaded Files", type="primary", icon=":material/upload_file:", key="btn_sidebar_index", width="stretch"):
-                        process_and_index_files(sidebar_files, None, collection=coll)
-                        st.session_state.sidebar_uploader_key = st.session_state.get("sidebar_uploader_key", 0) + 1
-                        time.sleep(0.5)
-                        st.rerun()
+                _style_sidebar_slider_fill("request_timeout", int(st.session_state.get("request_timeout", 120)), 30, 600)
 
-                if file_counts:
-                    st.markdown('<div style="font-size: 11px; font-weight:700; text-transform:uppercase; letter-spacing:0.08em; color: #a1a1aa; margin: 12px 0 6px 0;">INDEXED FILINGS</div>', unsafe_allow_html=True)
-                    doc_container = st.container(height=210) if len(file_counts) > 4 else st.container()
-                    with doc_container:
-                        for fname, count in sorted(file_counts.items()):
-                            col1, col2 = st.columns([0.82, 0.18], gap="small", vertical_alignment="center")
-                            with col1:
-                                st.markdown(
-                                    f"<div class='indexed-doc-title' title='{fname}'>"
-                                    f"<span class='indexed-doc-icon'>📄</span>"
-                                    f"<span class='indexed-doc-name'>{fname}</span>"
-                                    f"<span class='indexed-doc-badge'>{count}</span>"
-                                    f"</div>",
-                                    unsafe_allow_html=True
-                                )
-                            with col2:
-                                if st.button("", key=f"del_doc_{fname}", icon=":material/delete:", help=f"Remove {fname} from ChromaDB", width="stretch"):
-                                    delete_document_from_index(fname, coll)
-                                    st.rerun()
+        answer_settings.ensure_defaults()
+        with st.expander("Profile", expanded=True):
+            answer_settings.render_profile("sb_")
+        with st.expander("Search", expanded=False):
+            answer_settings.render_search("sb_", models)
 
-                    st.markdown('<div style="margin-top: 10px;"></div>', unsafe_allow_html=True)
-                    if st.button("Explore 3D Vector Space", icon=":material/view_in_ar:", key="btn_open_3d_vis", width="stretch", type="primary" if current_page == "visualizer" else "secondary"):
-                        if st.session_state.current_page != "visualizer":
-                            st.session_state.current_page = "visualizer"
-                            st.query_params["page"] = "visualizer"
-                            st.rerun()
-                else:
-                    st.caption("No documents indexed.")
-                    st.markdown('<div style="margin-top: 8px;"></div>', unsafe_allow_html=True)
-                    if st.button("Explore 3D Vector Space", icon=":material/view_in_ar:", key="btn_open_3d_vis_empty", width="stretch", type="primary" if current_page == "visualizer" else "secondary"):
-                        if st.session_state.current_page != "visualizer":
-                            st.session_state.current_page = "visualizer"
-                            st.query_params["page"] = "visualizer"
-                            st.rerun()
-
-            except Exception:
-                st.caption("Database not available.")
+        with st.expander("Quick prompts", expanded=False, icon=":material/bolt:"):
+            st.caption("Choose a prompt to try with the active model:")
+            for tp in test_prompts:
+                st.button(
+                    f"{tp['label']}",
+                    key=f"prompt_btn_{tp['id']}",
+                    width="stretch",
+                    disabled=indexing_active,
+                    on_click=_activate_quick_prompt,
+                    args=(tp["prompt"],),
+                )
 
         st.markdown("<div style='margin-top: 14px;'></div>", unsafe_allow_html=True)
         if st.button("Edit .env Keys", icon=":material/key:", width="stretch", key="sidebar_edit_env_btn", help="Επεξεργασία API keys και μεταβλητών περιβάλλοντος (.env)"):

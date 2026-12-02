@@ -204,7 +204,7 @@ class BaseJudgeProvider(ABC):
                     overall = round(float(np.mean(valid_scores)), 4)
                 else:
                     status = "partial"
-                    overall = None  # Do NOT average partial results with hidden zeros!
+                    overall = None
 
                 return {
                     "status": status,

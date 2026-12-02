@@ -15,6 +15,7 @@ import pandas as pd
 import numpy as np
 from dotenv import load_dotenv
 
+import judge_providers
 
 load_dotenv()
 os.environ["TOKENIZERS_PARALLELISM"] = "false"
@@ -24,6 +25,23 @@ if os.path.exists(os.path.expanduser("~/.cache/huggingface/hub/models--BAAI--bge
     os.environ["TRANSFORMERS_OFFLINE"] = "1"
 
 
+try:
+    import langchain_community.chat_models
+    import langchain_community.llms
+    if not hasattr(langchain_community.chat_models, 'vertexai'):
+        vx_chat = types.ModuleType('langchain_community.chat_models.vertexai')
+        setattr(vx_chat, 'ChatVertexAI', type('ChatVertexAI', (), {}))
+        setattr(langchain_community.chat_models, 'vertexai', vx_chat)
+        sys.modules['langchain_community.chat_models.vertexai'] = vx_chat
+
+    if not hasattr(langchain_community.llms, 'vertexai'):
+        vx_llm = types.ModuleType('langchain_community.llms.vertexai')
+        setattr(vx_llm, 'VertexAI', type('VertexAI', (), {}))
+        setattr(langchain_community.llms, 'vertexai', vx_llm)
+        setattr(langchain_community.llms, 'VertexAI', getattr(vx_llm, 'VertexAI'))
+        sys.modules['langchain_community.llms.vertexai'] = vx_llm
+except Exception:
+    pass
 
 from config import MODEL_REGISTRY
 
@@ -508,14 +526,13 @@ def check_system_health() -> Dict[str, Any]:
     except Exception:
         pass
 
-    from config import get_judge_config_status
-    ds_ready, ds_msg, ds_meta = get_judge_config_status("deepseek_v4")
+    ds_ready, ds_msg, ds_meta = judge_providers.get_judge_provider("deepseek_v4").is_configured()
     health["deepseek_api_ready"] = ds_ready
     health["deepseek_meta"] = ds_meta
     if not ds_ready:
         health["warnings"].append("DEEPSEEK_API_KEY is not set or invalid in .env.")
 
-    az_ready, az_msg, az_meta = get_judge_config_status("azure_gpt5_mini")
+    az_ready, az_msg, az_meta = judge_providers.get_judge_provider("azure_gpt5_mini").is_configured()
     health["azure_gpt5_mini_ready"] = az_ready
     health["azure_gpt5_mini_meta"] = az_meta
     health["azure_gpt5_mini_status"] = az_msg
@@ -885,27 +902,6 @@ def evaluate_single_query(
     }
 
 
-
-
-def _patch_langchain_vertexai_imports() -> None:
-    try:
-        import langchain_community.chat_models
-        import langchain_community.llms
-        if not hasattr(langchain_community.chat_models, "vertexai"):
-            vx_chat = types.ModuleType("langchain_community.chat_models.vertexai")
-            setattr(vx_chat, "ChatVertexAI", type("ChatVertexAI", (), {}))
-            setattr(langchain_community.chat_models, "vertexai", vx_chat)
-            sys.modules["langchain_community.chat_models.vertexai"] = vx_chat
-        if not hasattr(langchain_community.llms, "vertexai"):
-            vx_llm = types.ModuleType("langchain_community.llms.vertexai")
-            setattr(vx_llm, "VertexAI", type("VertexAI", (), {}))
-            setattr(langchain_community.llms, "vertexai", vx_llm)
-            setattr(langchain_community.llms, "VertexAI", getattr(vx_llm, "VertexAI"))
-            sys.modules["langchain_community.llms.vertexai"] = vx_llm
-    except ImportError:
-        pass
-
-
 def run_ragas_scoring(
     eval_items: List[Dict[str, Any]],
     deepseek_api_key: str
@@ -914,7 +910,6 @@ def run_ragas_scoring(
     if not eval_items:
         return []
 
-    _patch_langchain_vertexai_imports()
     from ragas.metrics import faithfulness, answer_relevancy, context_precision, context_recall
     from ragas import evaluate
     from datasets import Dataset
@@ -935,7 +930,7 @@ def run_ragas_scoring(
         temperature=0.0,
         max_retries=3
     )
-    # Explicitly bypass n>1 batching for DeepSeek API compatibility
+
     ragas_judge_llm = LangchainLLMWrapper(judge_llm, bypass_n=True)
 
     judge_embed = HuggingFaceEmbeddings(
@@ -1264,7 +1259,6 @@ class ExperimentRunner:
         single_question_idx: Optional[int] = None
     ) -> Dict[str, Any]:
         
-        import judge_providers
         if judge_provider_id == "azure_gpt5_mini":
             provider = judge_providers.AzureGPT5MiniJudge(
                 api_key=azure_api_key or os.getenv("AZURE_OPENAI_API_KEY"),

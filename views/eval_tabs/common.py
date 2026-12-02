@@ -2,31 +2,31 @@ from typing import Any, Dict
 import numpy as np
 import pandas as pd
 import streamlit as st
-import dashboard_data as dashboard_data
-from config import MODEL_REGISTRY
+import evaluation_engine as ee
+import adversarial_benchmark as adv_bench
 from ui.icons import get_judge_icon_svg
 from db import EXP_DB_PATH
 
-MODEL_COLORS = {k: v["color"] for k, v in MODEL_REGISTRY.items()}
-MODEL_COLOR_SEQ = [v["color"] for v in MODEL_REGISTRY.values()]
+MODEL_COLORS = {k: v["color"] for k, v in ee.MODEL_REGISTRY.items()}
+MODEL_COLOR_SEQ = [v["color"] for v in ee.MODEL_REGISTRY.values()]
 
 
 @st.cache_data(ttl=5, show_spinner=False)
 def load_cached_experiments(db_path: str, judge_provider: str) -> pd.DataFrame:
     
-    return dashboard_data.load_evaluation_experiments(db_path, judge_provider)
+    return ee.load_evaluation_experiments(db_path, judge_provider)
 
 
 @st.cache_data(ttl=60, show_spinner=False)
 def get_cached_system_health() -> Dict[str, Any]:
     
-    return dashboard_data.check_system_health()
+    return ee.check_system_health()
 
 
 @st.cache_data(ttl=15, show_spinner=False)
 def get_cached_adversarial_summary(db_path: str) -> pd.DataFrame:
     
-    return dashboard_data.load_adversarial_summary(db_path)
+    return adv_bench.load_adversarial_summary(db_path)
 
 
 def fmt_score(val: Any, default: str = "N/A") -> str:
@@ -149,8 +149,6 @@ _JUDGE_PEEK_CONTROLLER_HTML = """
 (function() {
     function setupJudgePeek() {
         const rootDoc = (window.parent && window.parent.document) ? window.parent.document : document;
-
-        // Handle Hold-to-Peek buttons (Charts)
         const btns = rootDoc.querySelectorAll('.judge-peek-btn:not([data-peek-bound="true"])');
         
         btns.forEach(btn => {

@@ -10,3 +10,7 @@ headless = true
 port = 8501
 fileWatcherType = "none"
 
+
+[client]
+# Hide Streamlit's Deploy button and developer menu; the app has its own controls.
+toolbarMode = "minimal"

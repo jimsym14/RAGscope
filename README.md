@@ -2,7 +2,9 @@
 
 The app behind my B.Sc. thesis at the University of Piraeus. The question: how well do small language models that run on a laptop answer questions about real financial documents, and which retrieval setup helps them most?
 
-![RAGscope chat answering a question about Apple's 10-K filings, with sources](docs/images/chat.png)
+It started as the thesis evaluation dashboard. Since then I turned the chat into something I actually use: it shows where each answer came from and how the passages were found.
+
+![Chat answering a question about Apple's 10-K filings, with the quoted sources](docs/images/chat.png)
 
 ## What I tested
 
@@ -19,43 +21,55 @@ Gemma 4 with the reranker setup (CFG-3) got the best overall score, 0.715. The t
 
 ![Speed vs. quality: the Pareto front](docs/images/pareto.png)
 
-## What's in the app
+## The app
 
-- **Evaluation:** the dashboard with all stored results: overview, ablations, reasoning, robustness, case studies and judge comparison. The interface is in Greek, since it was built for the thesis.
-- **Chat:** ask questions about the 10-K PDFs (or your own) with a local model.
-- **Vector Visualizer:** look at the document embeddings.
+**Chat.** Ask about the filings (or your own documents) with a local model. By default it uses the setup that won in the thesis. Each answer has:
 
-## Run the dashboard
+- a **RAG trace** that walks through the steps: which company and year it detected, the vector and keyword searches, reranking, and which passages went to the model;
+- **sources** as quotes from the filings, with page numbers, and a check that the figures in the answer really appear in them.
 
-The dashboard only reads the saved results, so you don't need Ollama, models or API keys for it.
+![The RAG trace of an answer](docs/images/rag-trace.png)
+
+Answer profiles (analyst, accountant, executive, auditor, investor, or your own) change what the answer focuses on, and you can change the model, context size and search settings from the sidebar.
+
+**Knowledge base.** Upload PDFs, Office files, images or text, rebuild the index, limit the search to some files, and explore the embeddings in 3D.
+
+![Knowledge base page](docs/images/knowledge-base.png)
+
+**Evaluation.** The dashboard with all the thesis results: overview, ablations, reasoning, robustness, case studies, judge comparison and the run registry. This part is in Greek, since it was built for the thesis.
+
+![Evaluation dashboard](docs/images/evaluation.png)
+
+## Running it
+
+You need Python 3.12+ and [Ollama](https://ollama.com) for the chat.
 
 ```bash
+git lfs pull          # prebuilt Chroma index for the 10-K filings
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-streamlit run app.py
-```
-
-## Run the chat
-
-```bash
-pip install -r requirements-rag.txt
 ollama pull llama3.1:8b
-git lfs pull    # prebuilt Chroma index; if it's missing the app rebuilds it from the PDFs
 streamlit run app.py
 ```
+
+The evaluation dashboard only reads the stored results, so it works without Ollama or API keys. If the index is missing, the app can rebuild it from the PDFs in `10-K_Filings/`.
+
+Judge API keys are only needed to re-run the experiments. Copy `.env.example` to `.env` and fill them in. The same file can point the app to another data folder or vector store (`RAGSCOPE_DATA_DIR`, `RAGSCOPE_VECTOR_STORE`).
 
 ## Project layout
 
 ```text
 app.py, views/, ui/        Streamlit app
-document_pipeline.py       PDF ingestion and RAG chat
+chat_pipeline.py           retrieval and answer generation for the chat
+document_pipeline.py       ingestion and indexing
+financial_retrieval.py     company/year detection and filing-aware search
 evaluation_engine.py       experiment runner
-judge_providers.py         LLM judges (optional, needs API keys in .env)
+judge_providers.py         LLM judges
 adversarial_benchmark.py   refusal test
-data/                      questions and stored results
+data/                      questions, stored results, vector index
 docs/                      data guide and notes on reproducing the runs
 tests/                     unit tests
 ```
 
-The stored results are what the thesis reports. Running the experiments again needs the same models, enough local hardware to run them, and judge API keys, and results can vary a bit. See [docs/reproduce_experiments.md](docs/reproduce_experiments.md) and [docs/data.md](docs/data.md) for details.
+The stored results are what the thesis reports. Running the experiments again needs the same models, enough hardware to run them and judge API keys, and the numbers can vary a bit. See [docs/reproduce_experiments.md](docs/reproduce_experiments.md) and [docs/data.md](docs/data.md).

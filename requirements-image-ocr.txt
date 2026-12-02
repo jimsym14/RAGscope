@@ -1,0 +1,5 @@
+# Optional local OCR for visible text inside uploaded images and PDF figures.
+# PP-OCRv6 small runs through ONNX Runtime CPU and is loaded only on first OCR.
+rapidocr==3.10.0
+onnxruntime>=1.20,<2
+Pillow>=10,<13
